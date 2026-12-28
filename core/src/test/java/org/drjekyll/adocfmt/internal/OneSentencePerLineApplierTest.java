@@ -19,8 +19,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.drjekyll.adocfmt.AsciidocFormatterTestSupport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class OneSentencePerLineApplierTest {
+
+  private static final String NO_BREAK_SPACE = Character.toString(0x00A0);
+  private static final String IDEOGRAPHIC_SPACE = Character.toString(0x3000);
 
   private static String apply(String input) {
     return AsciidocFormatterTestSupport.apply(input, builder -> builder.oneSentencePerLine(true));
@@ -136,9 +141,106 @@ and continue typing on the next line.
   }
 
   @Test
-  void doesNotTouchListItems() {
+  void splitsSentencesInListItems() {
     String input = "* First item. Still item.\n* Second item.\n";
+    assertThat(apply(input)).isEqualTo("* First item.\nStill item.\n* Second item.\n");
+  }
+
+  @Test
+  void joinsWrappedListItemText() {
+    String input =
+"""
+* First item text that is wrapped
+over two lines. The second sentence is
+wrapped too. Done.
+* Short item. Two sentences.
+""";
+    assertThat(apply(input))
+        .isEqualTo(
+"""
+* First item text that is wrapped over two lines.
+The second sentence is wrapped too.
+Done.
+* Short item.
+Two sentences.
+""");
+  }
+
+  @Test
+  void joinsWrappedOrderedListItemText() {
+    assertThat(apply(". Ordered item\nwrapped. Next one.\n"))
+        .isEqualTo(". Ordered item wrapped.\nNext one.\n");
+  }
+
+  @Test
+  void joinsNestedListItemText() {
+    assertThat(apply("** Nested item\nwrapped. Next one.\n"))
+        .isEqualTo("** Nested item wrapped.\nNext one.\n");
+  }
+
+  @Test
+  void keepsSentenceThatLooksLikeListMarkerOnPreviousLine() {
+    String input = "* Pick a version. 2. is the default.\n";
     assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void keepsEllipsisSentenceOnPreviousLine() {
+    String input = "* Wait for it! ... and more.\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void splitsListItemBeforeListContinuation() {
+    String input = "* First sentence. Second sentence.\n+\n----\ncode\n----\n";
+    assertThat(apply(input))
+        .isEqualTo("* First sentence.\nSecond sentence.\n+\n----\ncode\n----\n");
+  }
+
+  @Test
+  void listItemTextEndsAtNextListItem() {
+    assertThat(apply("* One. Two.\n- Three. Four.\n1. Five. Six.\n"))
+        .isEqualTo("* One.\nTwo.\n- Three.\nFour.\n1. Five.\nSix.\n");
+  }
+
+  @Test
+  void doesNotTouchListItemsWithHardLineBreak() {
+    String input = "* First item. Still item. +\nnext line\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void doesNotTouchChecklistItems() {
+    String input = "* [x] Done. Really done.\n* [ ] Open. Still open.\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void doesNotTouchThematicBreaks() {
+    String input = "* * *\nText. More.\n";
+    assertThat(apply(input)).isEqualTo("* * *\nText.\nMore.\n");
+  }
+
+  @Test
+  void keepsListItemMarkerWhitespace() {
+    assertThat(apply("*  Spaced. Two.\n")).isEqualTo("*  Spaced.\nTwo.\n");
+  }
+
+  @Test
+  void listItemReflowIsIdempotent() {
+    String once = apply("* A wrapped\nitem. Next one. 2. is it.\n. Other\nitem.\n");
+    assertThat(apply(once)).isEqualTo(once);
+  }
+
+  @Test
+  void doesNotTouchCalloutListItems() {
+    String input = "<1> First callout. Still callout.\n<2> Second callout.\n<.> Auto-numbered.\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void calloutWithoutTextIsNotSpecialLine() {
+    assertThat(OneSentencePerLineApplier.isSpecialLine("<1>")).isFalse();
   }
 
   @Test
@@ -422,5 +524,54 @@ and continue typing on the next line.
   void isDescriptionListIsTrue() {
     assertThat(OneSentencePerLineApplier.isSpecialLine("A description List:: With values"))
         .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0x00A0, 0x2007, 0x202F, 0x0085, 0x1680, 0x2003, 0x2028, 0x3000})
+  void keepsSentenceEndingWithUnicodeSpaceAtLineEndOnItsOwnLine(int space) {
+    String input = "Ends with it." + Character.toString(space) + "\nNext line.\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void splitsAfterUnicodeSpaceFollowedBySpace() {
+    assertThat(apply("It ends." + NO_BREAK_SPACE + " Next one."))
+        .isEqualTo("It ends." + NO_BREAK_SPACE + "\nNext one.\n");
+  }
+
+  @Test
+  void splitsAfterRunOfUnicodeSpacesFollowedBySpace() {
+    assertThat(apply("It ends." + NO_BREAK_SPACE + IDEOGRAPHIC_SPACE + " Next one."))
+        .isEqualTo("It ends." + NO_BREAK_SPACE + IDEOGRAPHIC_SPACE + "\nNext one.\n");
+  }
+
+  @Test
+  void splitsAfterClosingCharAndUnicodeSpace() {
+    String input = "(It ends.)" + NO_BREAK_SPACE + "\nNext one.\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void splitsAfterExclamationAndUnicodeSpaceBeforeLowercaseWord() {
+    String input = "Stop!" + NO_BREAK_SPACE + "\nmaybe not.\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void doesNotSplitAtUnicodeSpaceGluedToNextWord() {
+    String input = "Then." + NO_BREAK_SPACE + "Between sentences.\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void doesNotSplitAfterAbbreviationAndUnicodeSpace() {
+    assertThat(apply("See e.g." + NO_BREAK_SPACE + "\nThe docs."))
+        .isEqualTo("See e.g." + NO_BREAK_SPACE + " The docs.\n");
+  }
+
+  @Test
+  void doesNotSplitAfterUnicodeSpaceBeforeLowercaseWord() {
+    assertThat(apply("It ends." + NO_BREAK_SPACE + "\nthe docs."))
+        .isEqualTo("It ends." + NO_BREAK_SPACE + " the docs.\n");
   }
 }

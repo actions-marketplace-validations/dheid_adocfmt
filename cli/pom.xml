@@ -5,7 +5,7 @@
   <parent>
     <groupId>org.drjekyll</groupId>
     <artifactId>adocfmt-parent</artifactId>
-    <version>0.3.1</version>
+    <version>0.4.0</version>
   </parent>
 
   <artifactId>adocfmt-cli</artifactId>
@@ -18,13 +18,41 @@
       <version>${project.version}</version>
     </dependency>
     <dependency>
+      <groupId>com.ibm.icu</groupId>
+      <artifactId>icu4j</artifactId>
+    </dependency>
+    <dependency>
       <groupId>info.picocli</groupId>
       <artifactId>picocli</artifactId>
-      <version>4.7.7</version>
+    </dependency>
+    <dependency>
+      <!-- Only for the build: generates the man page (ManPageGenerator). "provided" keeps it out of
+           the shaded jar and the runtime class path (CLI-PRIV-2). -->
+      <groupId>info.picocli</groupId>
+      <artifactId>picocli-codegen</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <!-- Only for the compiler: the nullness annotations are not needed at run time. -->
+      <groupId>org.jspecify</groupId>
+      <artifactId>jspecify</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <!-- Only for the compiler: generates the constructors. -->
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <version>${lombok.version}</version>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit-junit5</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
@@ -35,11 +63,105 @@
   </dependencies>
 
   <build>
+    <resources>
+      <resource>
+        <filtering>true</filtering>
+        <!-- Filtered, so that the notices name the versions that are shaded into the jar, and
+             version.properties is the source of the version output. -->
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <targetPath>META-INF</targetPath>
+        <directory>${project.basedir}/..</directory>
+        <includes>
+          <include>LICENSE</include>
+        </includes>
+      </resource>
+    </resources>
     <plugins>
+      <plugin>
+        <groupId>org.projectlombok</groupId>
+        <artifactId>lombok-maven-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>com.github.spotbugs</groupId>
+        <artifactId>spotbugs-maven-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-pmd-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <!-- The user and system configuration files of the machine must not change what the tests
+               of the command line see; these directories do not exist. -->
+          <environmentVariables>
+            <XDG_CONFIG_HOME>${project.build.directory}/no-user-configuration</XDG_CONFIG_HOME>
+            <XDG_CONFIG_DIRS>${project.build.directory}/no-system-configuration</XDG_CONFIG_DIRS>
+          </environmentVariables>
+        </configuration>
+      </plugin>
+      <plugin>
+        <!-- Writes target/man-source/adocfmt.adoc from the picocli model, so that the man page cannot drift
+             from the help output (CLI-HELP-9). -->
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>generate-man-page-source</id>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <phase>process-classes</phase>
+            <configuration>
+              <executable>${java.home}/bin/java</executable>
+              <!-- compile includes the provided picocli-codegen. -->
+              <classpathScope>compile</classpathScope>
+              <arguments>
+                <argument>-cp</argument>
+                <classpath/>
+                <argument>picocli.codegen.docgen.manpage.ManPageGenerator</argument>
+                <argument>--outdir=${project.build.directory}/man-source</argument>
+                <argument>org.drjekyll.adocfmt.cli.AsciidocFormatterCli</argument>
+              </arguments>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- Converts it to target/man/adocfmt.1, which the packages and the Homebrew formula ship. -->
+        <groupId>org.asciidoctor</groupId>
+        <artifactId>asciidoctor-maven-plugin</artifactId>
+        <dependencies>
+          <dependency>
+            <groupId>org.asciidoctor</groupId>
+            <artifactId>asciidoctorj</artifactId>
+            <version>${asciidoctorj.version}</version>
+          </dependency>
+        </dependencies>
+        <executions>
+          <execution>
+            <id>convert-man-page</id>
+            <goals>
+              <goal>process-asciidoc</goal>
+            </goals>
+            <phase>prepare-package</phase>
+            <configuration>
+              <sourceDirectory>${project.build.directory}/man-source</sourceDirectory>
+              <outputDirectory>${project.build.directory}/man</outputDirectory>
+              <backend>manpage</backend>
+              <attributes>
+                <reproducible>true</reproducible>
+              </attributes>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-shade-plugin</artifactId>
-        <version>3.6.2</version>
         <executions>
           <execution>
             <goals>
@@ -47,6 +169,40 @@
             </goals>
             <phase>package</phase>
             <configuration>
+              <filters>
+                <filter>
+                  <!-- The jar is no multi-release jar and no module, and a signature of a library
+                       would not match the shaded jar. -->
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>module-info.class</exclude>
+                    <exclude>META-INF/versions/*/module-info.class</exclude>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <!-- The jar's manifest is the cli module's own (with Main-Class); the manifests of
+                       the dependencies were dropped anyway, with an "overlapping resource" warning. -->
+                  <artifact>org.drjekyll:adocfmt</artifact>
+                  <excludes>
+                    <exclude>META-INF/MANIFEST.MF</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <artifact>com.ibm.icu:icu4j</artifact>
+                  <excludes>
+                    <exclude>META-INF/MANIFEST.MF</exclude>
+                  </excludes>
+                </filter>
+                <filter>
+                  <artifact>info.picocli:picocli</artifact>
+                  <excludes>
+                    <exclude>META-INF/MANIFEST.MF</exclude>
+                  </excludes>
+                </filter>
+              </filters>
               <transformers>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                   <mainClass>org.drjekyll.adocfmt.cli.AsciidocFormatterCli</mainClass>
@@ -61,7 +217,6 @@
       <plugin>
         <groupId>com.akathist.maven.plugins.launch4j</groupId>
         <artifactId>launch4j-maven-plugin</artifactId>
-        <version>2.7.0</version>
         <executions>
           <execution>
             <goals>
@@ -76,15 +231,17 @@
                 <mainClass>org.drjekyll.adocfmt.cli.AsciidocFormatterCli</mainClass>
               </classPath>
               <jre>
+                <!-- launch4j's default, set explicitly so that it does not warn "jre.path not set". -->
+                <path>%JAVA_HOME%;%PATH%</path>
                 <minVersion>17</minVersion>
               </jre>
               <versionInfo>
-                <fileVersion>0.3.1.0</fileVersion>
-                <txtFileVersion>0.3.1</txtFileVersion>
+                <fileVersion>${project.version}.0</fileVersion>
+                <txtFileVersion>${project.version}</txtFileVersion>
                 <fileDescription>An opinionated AsciiDoc formatter.</fileDescription>
                 <copyright>Daniel Heid</copyright>
-                <productVersion>0.3.1.0</productVersion>
-                <txtProductVersion>0.3.1</txtProductVersion>
+                <productVersion>${project.version}.0</productVersion>
+                <txtProductVersion>${project.version}</txtProductVersion>
                 <productName>adocfmt</productName>
                 <internalName>adocfmt</internalName>
                 <originalFilename>adocfmt.exe</originalFilename>

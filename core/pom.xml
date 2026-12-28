@@ -5,7 +5,7 @@
   <parent>
     <groupId>org.drjekyll</groupId>
     <artifactId>adocfmt-parent</artifactId>
-    <version>0.3.1</version>
+    <version>0.4.0</version>
   </parent>
 
   <artifactId>adocfmt</artifactId>
@@ -15,12 +15,10 @@
     <dependency>
       <groupId>com.ibm.icu</groupId>
       <artifactId>icu4j</artifactId>
-      <version>79.1</version>
     </dependency>
     <dependency>
       <groupId>org.jspecify</groupId>
       <artifactId>jspecify</artifactId>
-      <version>1.0.1</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
@@ -32,7 +30,11 @@
     <dependency>
       <groupId>org.asciidoctor</groupId>
       <artifactId>asciidoctorj</artifactId>
-      <version>3.0.1</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit-junit5</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
@@ -50,46 +52,124 @@
   <build>
     <plugins>
       <plugin>
-        <groupId>org.jacoco</groupId>
-        <artifactId>jacoco-maven-plugin</artifactId>
-        <version>0.8.15</version>
+        <groupId>org.projectlombok</groupId>
+        <artifactId>lombok-maven-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <!-- Downloads the latest release from Maven Central for japicmp. A dependency would not do:
+             between releases the project has the version of the release, so Maven would hand out
+             the jar it just built. -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
         <executions>
           <execution>
-            <id>prepare-agent</id>
+            <id>download-api-baseline</id>
             <goals>
-              <goal>prepare-agent</goal>
+              <goal>run</goal>
             </goals>
+            <phase>package</phase>
+            <configuration>
+              <skip>${japicmp.skip}</skip>
+              <target>
+                <property name="release.url" value="https://repo1.maven.org/maven2/org/drjekyll/adocfmt"/>
+                <property name="baseline.directory" value="${project.build.directory}/api-baseline"/>
+                <mkdir dir="${baseline.directory}"/>
+                <get dest="${baseline.directory}/maven-metadata.xml" src="${release.url}/maven-metadata.xml"/>
+                <xmlproperty file="${baseline.directory}/maven-metadata.xml"/>
+                <get dest="${baseline.directory}/adocfmt-release.jar" src="${release.url}/${metadata.versioning.release}/adocfmt-${metadata.versioning.release}.jar"/>
+              </target>
+            </configuration>
           </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- Fails on a change of the public API that the version does not allow (issue #82). A
+             breaking change the maintainer approved is listed under excludes until it is released. -->
+        <groupId>com.github.siom79.japicmp</groupId>
+        <artifactId>japicmp-maven-plugin</artifactId>
+        <version>${japicmp.version}</version>
+        <configuration>
+          <skip>${japicmp.skip}</skip>
+          <oldVersion>
+            <file>
+              <path>${project.build.directory}/api-baseline/adocfmt-release.jar</path>
+            </file>
+          </oldVersion>
+          <parameter>
+            <includes>
+              <include>org.drjekyll.adocfmt</include>
+            </includes>
+            <excludes>
+              <exclude>org.drjekyll.adocfmt.internal</exclude>
+            </excludes>
+            <onlyModified>true</onlyModified>
+            <breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>
+            <breakBuildOnSourceIncompatibleModifications>true</breakBuildOnSourceIncompatibleModifications>
+          </parameter>
+        </configuration>
+        <executions>
           <execution>
-            <id>report</id>
             <goals>
-              <goal>report</goal>
+              <goal>cmp</goal>
             </goals>
             <phase>verify</phase>
           </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>com.github.spotbugs</groupId>
+        <artifactId>spotbugs-maven-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-pmd-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludes>
+            <!-- Timed test, run on request only (docs/PERFORMANCE.md): -Dtest=FormatterPerformanceTest
+                 replaces these excludes. Left in, it was reported as skipped, with a [WARNING]. -->
+            <exclude>**/FormatterPerformanceTest.java</exclude>
+          </excludes>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifestEntries>
+              <!-- Public API: consumers on the module path require this name. -->
+              <Automatic-Module-Name>org.drjekyll.adocfmt</Automatic-Module-Name>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <executions>
           <execution>
-            <id>check</id>
+            <id>ban-core-runtime-dependencies</id>
             <goals>
-              <goal>check</goal>
+              <goal>enforce</goal>
             </goals>
-            <phase>verify</phase>
             <configuration>
               <rules>
-                <rule>
-                  <element>BUNDLE</element>
-                  <limits>
-                    <limit>
-                      <counter>INSTRUCTION</counter>
-                      <value>COVEREDRATIO</value>
-                      <minimum>0.72</minimum>
-                    </limit>
-                    <limit>
-                      <counter>BRANCH</counter>
-                      <value>COVEREDRATIO</value>
-                      <minimum>0.62</minimum>
-                    </limit>
-                  </limits>
-                </rule>
+                <bannedDependencies>
+                  <excludes>
+                    <exclude>*:*:*:*:compile</exclude>
+                    <exclude>*:*:*:*:runtime</exclude>
+                  </excludes>
+                  <includes>
+                    <include>com.ibm.icu:icu4j:*:*:compile</include>
+                  </includes>
+                  <message>core must not get new runtime dependencies: only com.ibm.icu:icu4j is allowed in
+compile/runtime scope. This is a deliberate architectural constraint, see AGENTS.md §2
+("Zero Runtime Dependencies"); adding one needs explicit maintainer approval.</message>
+                </bannedDependencies>
               </rules>
             </configuration>
           </execution>

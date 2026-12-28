@@ -1,0 +1,5 @@
+exit status: 2
+--- stdout ---
+--- stderr ---
+adocfmt: invalid value for option '--table-layout': expected one of [AUTO, EXPANDED, PRESERVE] (case-sensitive) but was 'WRONG'
+Try 'adocfmt --help' for more information.

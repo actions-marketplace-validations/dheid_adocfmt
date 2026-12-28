@@ -1,0 +1,5 @@
+exit status: 2
+--- stdout ---
+--- stderr ---
+adocfmt: missing required parameter for option '--table-layout' (<tableLayout>)
+Try 'adocfmt --help' for more information.

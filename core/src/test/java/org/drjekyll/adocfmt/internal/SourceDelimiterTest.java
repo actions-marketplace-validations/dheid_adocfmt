@@ -19,6 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.drjekyll.adocfmt.AsciidocFormatterTestSupport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SourceDelimiterTest {
 
@@ -96,8 +98,58 @@ class SourceDelimiterTest {
   }
 
   @Test
+  void blockTitleBeforeOpenBlockLeftUnchanged() {
+    String input = "[source]\n.Title\n--\n- a\n--\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void blockTitleBeforeDelimitedBlockLeftUnchanged() {
+    String input = "[source]\n.Title\n----\ncode\n----\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void blockTitleStaysAboveInsertedDelimiters() {
+    assertThat(apply("[source,java]\n.Title\nint x = 1;"))
+        .isEqualTo("[source,java]\n.Title\n----\nint x = 1;\n----\n");
+  }
+
+  @Test
+  void lineCommentStaysAboveInsertedDelimiters() {
+    assertThat(apply("[source,java]\n// note\nint x = 1;"))
+        .isEqualTo("[source,java]\n// note\n----\nint x = 1;\n----\n");
+  }
+
+  @Test
+  void blockTitleBeforeFurtherAttributeLineNotWrapped() {
+    String input = "[source]\n.Title\n[#id]\ncode\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void blockTitleAtEndOfDocumentNotWrapped() {
+    String input = "[source]\n.Title\n";
+    assertThat(apply(input)).isEqualTo(input);
+  }
+
+  @Test
+  void dotFollowedBySpaceIsCode() {
+    assertThat(apply("[source]\n. not a title")).isEqualTo("[source]\n----\n. not a title\n----\n");
+  }
+
+  @Test
   void sourceBlockWithIdShorthandGetsWrapped() {
     assertThat(apply("[source#intro,java]\npublic void foo() {}"))
         .isEqualTo("[source#intro,java]\n----\npublic void foo() {}\n----\n");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0x2028, 0x2029, 0x0085})
+  void sourceBlockWithLineSeparatorInAttributesGetsWrapped(int codePoint) {
+    String attributes = "[source,java,title=\"One" + Character.toString(codePoint) + "Two\"]\n";
+
+    assertThat(apply(attributes + "public void foo() {}"))
+        .isEqualTo(attributes + "----\npublic void foo() {}\n----\n");
   }
 }

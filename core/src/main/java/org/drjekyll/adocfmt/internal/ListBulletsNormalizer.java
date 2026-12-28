@@ -3,58 +3,58 @@ package org.drjekyll.adocfmt.internal;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.drjekyll.adocfmt.ListBullet;
 import org.drjekyll.adocfmt.internal.block.BlockDelimiter;
 import org.drjekyll.adocfmt.internal.block.BlockTracker;
 
 @RequiredArgsConstructor
 public class ListBulletsNormalizer implements Runnable {
 
+  private static final String ASTERISK = "* ";
+  private static final String HYPHEN = "- ";
+
   private final List<String> lines;
 
+  private final ListBullet bullet;
+
+  @Override
   public void run() {
     BlockTracker bt = new BlockTracker();
     List<String> result = new ArrayList<>(lines.size());
-    List<String> listBuffer = new ArrayList<>();
-    boolean listHasAsterisk = false;
+    BulletList list =
+        switch (bullet) {
+          case ASTERISK -> new BulletList(ASTERISK, HYPHEN, result);
+          case HYPHEN -> new BulletList(HYPHEN, ASTERISK, result);
+        };
+    ListContextTracker context = new ListContextTracker();
 
     for (String line : lines) {
       if (bt.isOpen()) {
-        flushListBuffer(result, listBuffer, listHasAsterisk);
-        listBuffer.clear();
-        listHasAsterisk = false;
-        result.add(line);
-        bt.tryClose(line);
-        continue;
-      }
-      if (BlockDelimiter.isBlockDelimiter(line)) {
-        flushListBuffer(result, listBuffer, listHasAsterisk);
-        listBuffer.clear();
-        listHasAsterisk = false;
-        result.add(line);
-        bt.open(line);
-        continue;
-      }
-      if (line.startsWith("- ") || line.startsWith("* ")) {
-        if (line.startsWith("* ")) {
-          listHasAsterisk = true;
+        list.addVerbatim(line);
+        if (bt.tryClose(line) != null) {
+          context.startBlock();
         }
-        listBuffer.add(line);
+      } else if (BlockDelimiter.isBlockDelimiter(line)) {
+        list.addBlockDelimiter(line);
+        bt.open(line);
       } else {
-        flushListBuffer(result, listBuffer, listHasAsterisk);
-        listBuffer.clear();
-        listHasAsterisk = false;
-        result.add(line);
+        addLine(line, list, context);
       }
     }
-    flushListBuffer(result, listBuffer, listHasAsterisk);
+    list.flush();
 
     lines.clear();
     lines.addAll(result);
   }
 
-  private void flushListBuffer(List<String> result, List<String> buffer, boolean hasAsterisk) {
-    for (String line : buffer) {
-      result.add(!hasAsterisk && line.startsWith("- ") ? "* " + line.substring(2) : line);
+  private static void addLine(String line, BulletList list, ListContextTracker context) {
+    boolean blockStart = !context.isParagraph();
+    boolean bulletItem = blockStart && (line.startsWith(HYPHEN) || line.startsWith(ASTERISK));
+    list.add(line, bulletItem, blockStart);
+    if (bulletItem) {
+      context.startListItem();
+    } else {
+      context.follow(line);
     }
   }
 }

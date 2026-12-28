@@ -1,0 +1,260 @@
+name: Release Please
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # The release jobs run here and not on the tag push: Release Please creates the tag with the
+  # GITHUB_TOKEN, and events created by the GITHUB_TOKEN start no workflow runs.
+  publish:
+    name: Publish to Maven Central
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+          persist-credentials: false
+
+      # Scorecard's Packaging check only looks at the steps of this job itself, so it needs an
+      # `actions/setup-java` step here; the composite action below is not inspected (see SUPPLY_CHAIN.md).
+      - name: Install JDK for Scorecard detection
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '21'
+          distribution: temurin
+
+      - name: Set up JDK
+        uses: ./.github/actions/setup-java-maven
+        with:
+          java-version: '21'
+          server-id: central
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+
+      # The goal after deploy writes the SBOM of core and cli to target/.
+      - name: Build and publish to Maven Central
+        run: >-
+          ./mvnw -B -ntp deploy org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
+          -Prelease -DskipTests -Djacoco.skip=true
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli
+          path: |
+            cli/target/adocfmt.jar
+            cli/target/adocfmt.exe
+            cli/target/man/adocfmt.1
+            target/adocfmt-*.cdx.json
+          if-no-files-found: error
+
+  assets:
+    name: Attach assets to the GitHub release
+    needs: [ release-please, publish ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write # sign the GitHub artifact attestation
+      attestations: write # store the GitHub artifact attestation
+    outputs:
+      jar_sha256: ${{ steps.checksums.outputs.jar_sha256 }}
+      man_sha256: ${{ steps.checksums.outputs.man_sha256 }}
+      hashes: ${{ steps.checksums.outputs.hashes }}
+    env:
+      NFPM_VERSION: 2.49.2
+      NFPM_SHA256: e0bdebb4da741c4aa36a807543769fef350f0c9c444e4838b57477162af75456
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Without a path: the artifact keeps cli/target/ and target/.
+          name: cli
+
+      - name: Install nFPM
+        run: |
+          curl -fsSLo nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
+          echo "${NFPM_SHA256}  nfpm.deb" | sha256sum -c -
+          sudo dpkg -i nfpm.deb
+          rm nfpm.deb
+
+      # The packages ship the man page and the changelog compressed (Debian Policy 12.1, 12.7); the
+      # release asset adocfmt.1 stays uncompressed, as the Homebrew formula installs it as it is.
+      - name: Create Linux packages
+        run: |
+          gzip -9 -n -c cli/target/man/adocfmt.1 > cli/target/man/adocfmt.1.gz
+          gzip -9 -n -c CHANGELOG.md > cli/target/changelog.gz
+          mkdir dist
+          cp cli/target/adocfmt.jar cli/target/adocfmt.exe cli/target/man/adocfmt.1 target/adocfmt-*.cdx.json dist/
+          nfpm pkg --packager deb --target dist
+          nfpm pkg --packager rpm --target dist
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+
+      # Computed inside dist/, so that the file names match the downloads and `sha256sum -c` works.
+      # The same lines, base64-encoded, are the subjects of the SLSA provenance.
+      - name: Generate checksums
+        id: checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > ../checksums.txt
+          echo "jar_sha256=$(sha256sum adocfmt.jar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "man_sha256=$(sha256sum adocfmt.1 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "hashes=$(base64 -w0 ../checksums.txt)" >> "$GITHUB_OUTPUT"
+
+      # Lets users verify a download with `gh attestation verify`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: checksums.txt
+
+      # Release Please has created the release and written its notes; only add the assets. No
+      # --clobber: files of a published release are never replaced.
+      - name: Upload assets
+        run: |
+          gh release upload "$TAG_NAME" --repo "$GITHUB_REPOSITORY" dist/* checksums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+
+  # SLSA Build Level 3 provenance for every release asset: the SLSA attester observes this run from a
+  # reusable workflow of its own and signs what the assets job produced (the lines of checksums.txt).
+  # It replaces the archived slsa-github-generator. Renaming a job named in watch-jobs means updating
+  # the list. A job that calls a reusable workflow cannot set
+  # timeout-minutes; the attester waits at most its `timeout` (20 minutes) for the other jobs.
+  provenance:
+    name: Generate SLSA provenance
+    needs: [ release-please, assets ]
+    permissions:
+      actions: read # read the jobs of this run
+      id-token: write # sign the provenance with Sigstore
+      contents: read
+    uses: slsa-framework/actions/.github/workflows/attest_actions.yml@319b4deaa17afa912337a6f797b78fbe611eaf0a # v0.2.3
+    with:
+      # Display names of the jobs that build the assets. Without this list the attester would wait
+      # for every other job, provenance-upload included, which waits for the attester.
+      watch-jobs: Publish to Maven Central,Attach assets to the GitHub release
+      collect-artifacts: false
+      base64-subjects: ${{ needs.assets.outputs.hashes }}
+      # A released attester, verified against its own provenance before it runs. Dependabot does not
+      # see this version; raise it together with the attest_actions.yml pin above.
+      build-from-source: false
+      version: v0.1.2
+
+  # Named as the SLSA tools expect it and as Scorecard's Signed-Releases check looks for it.
+  provenance-upload:
+    name: Attach the provenance to the GitHub release
+    needs: [ release-please, provenance ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: slsa-attestations
+
+      - name: Upload provenance
+        run: |
+          mv provenance.intoto.json attestations.intoto.jsonl
+          gh release upload "$TAG_NAME" --repo "$GITHUB_REPOSITORY" attestations.intoto.jsonl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+
+  homebrew:
+    name: Update the Homebrew formula
+    needs: [ release-please, assets ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      # HOMEBREW_TAP_TOKEN: fine-grained token, limited to drjekyll-org/homebrew-tap, contents: write.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: drjekyll-org/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Write formula
+        run: |
+          cat <<EOF > Formula/adocfmt.rb
+          class Adocfmt < Formula
+            desc "An opinionated AsciiDoc formatter"
+            homepage "https://github.com/dheid/adocfmt"
+            url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/adocfmt.jar"
+            version "${VERSION}"
+            sha256 "${JAR_SHA256}"
+            license "Apache-2.0"
+
+            depends_on "openjdk@17"
+
+            resource "man" do
+              url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/adocfmt.1"
+              sha256 "${MAN_SHA256}"
+            end
+
+            def install
+              libexec.install "adocfmt.jar"
+              bin.write_jar_script libexec/"adocfmt.jar", "adocfmt", java_version: "17"
+              resource("man").stage { man1.install "adocfmt.1" }
+            end
+
+            test do
+              system "#{bin}/adocfmt", "--help"
+              assert_path_exists man1/"adocfmt.1"
+            end
+          end
+          EOF
+        env:
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+          VERSION: ${{ needs.release-please.outputs.version }}
+          JAR_SHA256: ${{ needs.assets.outputs.jar_sha256 }}
+          MAN_SHA256: ${{ needs.assets.outputs.man_sha256 }}
+
+      - name: Commit and push
+        run: |
+          git config user.name "Daniel Heid"
+          git config user.email "mail@daniel-heid.de"
+          git add Formula/adocfmt.rb
+          git commit -m "Update adocfmt to ${VERSION}"
+          git push
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}

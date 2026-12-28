@@ -16,22 +16,24 @@
 package org.drjekyll.adocfmt.cli;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.Callable;
-import java.util.stream.Stream;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 import org.drjekyll.adocfmt.AsciidocFormatter;
 import org.drjekyll.adocfmt.AsciidocFormatterConfig;
 import org.drjekyll.adocfmt.UnsupportedLineEndingException;
 import picocli.CommandLine;
+import picocli.CommandLine.ArgGroup;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Mixin;
+import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
+import picocli.CommandLine.Spec;
 
 /**
  * Command-line interface for the AsciiDoc formatter.
@@ -41,119 +43,91 @@ import picocli.CommandLine.Parameters;
  * stdout}.
  *
  * <p>Use {@code -c} / {@code --check} to verify formatting without modifying files, or {@code -w} /
- * {@code --write} to write changes back in place.
+ * {@code --write} to write changes back in place. {@code -d} / {@code --debug} adds stack traces
+ * and diagnostic details for bug reports.
  */
 @Command(
     name = "adocfmt",
-    mixinStandardHelpOptions = true,
-    version = "0.3.1",
-    description = "An opinionated AsciiDoc formatter.")
+    customSynopsis = "adocfmt [OPTION]... [FILE]...",
+    sortOptions = false,
+    exitCodeListHeading = "%nExit status:%n",
+    exitCodeList = {
+      "0:Success.",
+      "1:--check found files that would change.",
+      "2:Error: usage, file access, I/O or internal error."
+    },
+    footer = {
+      "",
+      "Examples:",
+      "  adocfmt --write README.adoc       Format a file in place.",
+      "  adocfmt --check docs              Check all AsciiDoc files below docs.",
+      "  adocfmt < in.adoc > out.adoc      Format stdin to stdout.",
+      "",
+      "Configuration files set formatting options as 'title-case = true' lines.",
+      "The command line overrides them, and each file overrides those below it:",
+      "  .adocfmt.properties in the working directory or its nearest parent",
+      "  $XDG_CONFIG_HOME/adocfmt/adocfmt.properties (default ~/.config)",
+      "  adocfmt/adocfmt.properties in $XDG_CONFIG_DIRS (default /etc/xdg)",
+      "",
+      "Report bugs to: https://github.com/dheid/adocfmt/issues",
+      "adocfmt home page: <https://github.com/dheid/adocfmt>"
+    },
+    versionProvider = VersionProvider.class,
+    description = "An opinionated AsciiDoc formatter.",
+    exitCodeOnExecutionException = 2)
+@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 public class AsciidocFormatterCli implements Callable<Integer> {
 
+  @ArgGroup(exclusive = true)
+  private final ModeOptions mode = new ModeOptions();
+
+  @ArgGroup(exclusive = true)
+  private final ConfigurationOptions configuration = new ConfigurationOptions();
+
   @Option(
-      names = {"-c", "--check"},
+      names = {"-d", "--debug"},
+      order = 21,
+      description = "Print stack traces and diagnostic details to stderr.")
+  private boolean debug;
+
+  @Mixin private final TransformationOptions transformations = new TransformationOptions();
+
+  @Mixin private final TableOptions tables = new TableOptions();
+
+  @Getter(AccessLevel.PACKAGE)
+  @Option(
+      names = {"-h", "--help"},
+      usageHelp = true,
+      order = 22,
+      description = "Show this help message and exit.")
+  private boolean helpRequested;
+
+  @Getter(AccessLevel.PACKAGE)
+  @Option(
+      names = {"-V", "--version"},
+      versionHelp = true,
+      order = 23,
+      description = "Print version information and exit.")
+  private boolean versionRequested;
+
+  @Spec private CommandSpec spec;
+
+  @Parameters(
+      paramLabel = "[FILE]...",
+      hideParamSyntax = true,
       description =
-          "Check if files are formatted without modifying them. Exit with 1 if any file would change.")
-  private boolean check;
-
-  @Option(
-      names = {"-w", "--write"},
-      description = "Write formatted content back to files.")
-  private boolean write;
-
-  @Option(
-      names = {"-nsh", "--normalize-setext-headings"},
-      defaultValue = "true",
-      description = "Normalize setext headings to ATX. Default: ${DEFAULT-VALUE}")
-  private boolean normalizeSetextHeadings;
-
-  @Option(
-      names = {"-cbl", "--collapse-blank-lines"},
-      defaultValue = "true",
-      description = "Collapse consecutive blank lines. Default: ${DEFAULT-VALUE}")
-  private boolean collapseBlankLines;
-
-  @Option(
-      names = {"-ols", "--one-sentence-per-line"},
-      defaultValue = "true",
-      description = "One sentence per line. Default: ${DEFAULT-VALUE}")
-  private boolean oneSentencePerLine;
-
-  @Option(
-      names = {"-nbd", "--normalize-block-delimiters"},
-      defaultValue = "true",
-      description = "Normalize block delimiters. Default: ${DEFAULT-VALUE}")
-  private boolean normalizeBlockDelimiters;
-
-  @Option(
-      names = {"-rthe", "--remove-trailing-header-equals"},
-      defaultValue = "true",
-      description = "Remove trailing header equals sign. Default: ${DEFAULT-VALUE}")
-  private boolean removeTrailingHeaderEquals;
-
-  @Option(
-      names = {"-tc", "--title-case"},
-      defaultValue = "false",
-      description = "Apply title case to headings. Default: ${DEFAULT-VALUE}")
-  private boolean titleCase;
-
-  @Option(
-      names = {"-rtrw", "--remove-trailing-whitespace"},
-      defaultValue = "true",
-      description = "Remove trailing whitespace. Default: ${DEFAULT-VALUE}")
-  private boolean removeTrailingWhitespace;
-
-  @Option(
-      names = {"-nlb", "--normalize-list-bullets"},
-      defaultValue = "false",
-      description = "Normalize list bullets. Default: ${DEFAULT-VALUE}")
-  private boolean normalizeListBullets;
-
-  @Option(
-      names = {"-nolm", "--normalize-ordered-list-markers"},
-      defaultValue = "false",
-      description = "Normalize ordered list markers. Default: ${DEFAULT-VALUE}")
-  private boolean normalizeOrderedListMarkers;
-
-  @Option(
-      names = {"-ehlb", "--ensure-heading-blank-lines"},
-      defaultValue = "true",
-      description = "Ensure blank lines around headings. Default: ${DEFAULT-VALUE}")
-  private boolean ensureHeadingBlankLines;
-
-  @Option(
-      names = {"-esd", "--ensure-source-delimiters"},
-      defaultValue = "false",
-      description = "Ensure source delimiters. Default: ${DEFAULT-VALUE}")
-  private boolean ensureSourceDelimiters;
-
-  @Option(
-      names = {"-ft", "--format-tables"},
-      defaultValue = "true",
-      description = "Format tables. Default: ${DEFAULT-VALUE}")
-  private boolean formatTables;
-
-  @Option(
-      names = {"-tl", "--table-layout"},
-      defaultValue = "AUTO",
-      description = "Table layout (AUTO, EXPANDED, PRESERVE). Default: ${DEFAULT-VALUE}")
-  private org.drjekyll.adocfmt.TableLayout tableLayout;
-
-  @Option(
-      names = {"-tmlw", "--table-max-line-width"},
-      defaultValue = "120",
-      description = "Max line width for tables. Default: ${DEFAULT-VALUE}")
-  private int tableMaxLineWidth;
-
-  @Option(
-      names = {"-tbl", "--table-blank-lines"},
-      defaultValue = "ALL",
-      description =
-          "Blank lines in tables (NONE, HEADER, ALL, PRESERVE). Default: ${DEFAULT-VALUE}")
-  private org.drjekyll.adocfmt.TableBlankLines tableBlankLines;
-
-  @Parameters(description = "Files to format. If empty, reads from stdin.")
+          "Files and directories to format. Directories are searched for .adoc and .asciidoc files;"
+              + " symbolic links found there are not followed. If empty, read from stdin.")
   private List<Path> files = new ArrayList<>();
+
+  private final AtomicFileWriter fileWriter;
+
+  private final ConfigurationLocations locations;
+
+  /** Creates the command with the atomic file writer used for {@code --write}. */
+  public AsciidocFormatterCli() {
+    this(new AtomicFileWriter(), ConfigurationLocations.ofThisProcess());
+  }
 
   /**
    * Main entry point for the CLI.
@@ -161,8 +135,38 @@ public class AsciidocFormatterCli implements Callable<Integer> {
    * @param args command-line arguments forwarded to picocli
    */
   public static void main(String[] args) {
-    int exitCode = new CommandLine(new AsciidocFormatterCli()).execute(args);
-    System.exit(exitCode);
+    System.exit(run(new AsciidocFormatterCli(), args));
+  }
+
+  /**
+   * Runs the command and returns its exit status.
+   *
+   * <p>Exceptions thrown while formatting are mapped to {@code 2} by picocli ({@code
+   * exitCodeOnExecutionException}). JVM errors such as {@link StackOverflowError} are not caught by
+   * picocli, so they are mapped to {@code 2} here; otherwise the JVM would exit with {@code 1},
+   * which means "files would change" in {@code --check} mode.
+   *
+   * @param cli the command to run
+   * @param args command-line arguments forwarded to picocli
+   * @return the exit status
+   */
+  // Catching Error is intended: it must not exit with status 1.
+  @SuppressWarnings({"java:S1181", "PMD.AvoidCatchingGenericException"})
+  static int run(AsciidocFormatterCli cli, String... args) {
+    try {
+      return new CommandLine(cli)
+          .setParameterExceptionHandler(new UsageErrorHandler())
+          .setExecutionExceptionHandler(
+              (failure, commandLine, parseResult) -> cli.internalError(failure))
+          .execute(args);
+    } catch (Error e) {
+      return cli.internalError(e);
+    }
+  }
+
+  private int internalError(Throwable failure) {
+    new Diagnostics(debug).internalError(failure);
+    return 2;
   }
 
   /**
@@ -173,126 +177,93 @@ public class AsciidocFormatterCli implements Callable<Integer> {
    */
   @Override
   public Integer call() {
-    AsciidocFormatterConfig config = createConfig();
-
-    if (files.isEmpty()) {
-      return handleStdin(config);
-    }
-
-    List<Path> resolvedFiles;
+    Diagnostics diagnostics = new Diagnostics(debug);
     try {
-      resolvedFiles = expandToFiles(files);
-    } catch (IOException e) {
-      System.err.println("Error expanding paths: " + e.getMessage());
+      new ConfiguredOptions(spec, diagnostics).apply(configuration.files(locations));
+    } catch (FileProcessingException e) {
+      return report(List.of(e), diagnostics);
+    }
+    int maxLineWidth = tables.parseMaxLineWidth(spec.commandLine());
+    if (maxLineWidth < 1) {
       return 2;
     }
+    AsciidocFormatterConfig config = createConfig(maxLineWidth);
 
-    boolean anyChanged = false;
-    for (Path file : resolvedFiles) {
-      try {
-        if (!Files.exists(file)) {
-          System.err.println("File not found: " + file);
-          return 2;
-        }
-        if (!Files.isReadable(file)) {
-          System.err.println("Not readable: " + file);
-          return 2;
-        }
-        if (write && !Files.isWritable(file)) {
-          System.err.println("Not writable: " + file);
-          return 2;
-        }
-        if (processFile(file, config, resolvedFiles.size())) {
-          anyChanged = true;
-        }
-      } catch (IOException | UnsupportedLineEndingException e) {
-        System.err.println("Error processing " + file + ": " + e.getMessage());
-        return 2;
-      }
+    if (files.isEmpty()) {
+      return handleStdin(config, diagnostics);
     }
 
-    if (check && anyChanged) {
-      return 1;
-    }
-
-    return 0;
+    return processFiles(config, diagnostics);
   }
 
-  private AsciidocFormatterConfig createConfig() {
+  private int processFiles(AsciidocFormatterConfig config, Diagnostics diagnostics) {
+    List<FileProcessingException> failures = new ArrayList<>();
+    List<Path> resolvedFiles = AsciidocFiles.expand(files, failures);
+    FileProcessor processor =
+        new FileProcessor(config, mode.isCheck(), mode.isWrite(), fileWriter, diagnostics);
+    List<PreparedFile> prepared = new ArrayList<>();
+    for (Path file : resolvedFiles) {
+      try {
+        prepared.add(processor.prepare(file));
+      } catch (FileProcessingException e) {
+        failures.add(e);
+      }
+    }
+    // Nothing is written unless every operand is valid (CLI-ROB-1).
+    if (mode.isWrite() && !failures.isEmpty()) {
+      return report(failures, diagnostics);
+    }
+
+    boolean anyChanged = applyAll(processor, prepared, resolvedFiles.size(), failures);
+    if (!failures.isEmpty()) {
+      return report(failures, diagnostics);
+    }
+    return mode.isCheck() && anyChanged ? 1 : 0;
+  }
+
+  private static boolean applyAll(
+      FileProcessor processor,
+      List<PreparedFile> prepared,
+      int totalFiles,
+      List<FileProcessingException> failures) {
+    boolean anyChanged = false;
+    for (PreparedFile file : prepared) {
+      try {
+        anyChanged |= processor.apply(file, totalFiles);
+      } catch (FileProcessingException e) {
+        failures.add(e);
+      }
+    }
+    return anyChanged;
+  }
+
+  private static int report(List<FileProcessingException> failures, Diagnostics diagnostics) {
+    for (FileProcessingException failure : failures) {
+      diagnostics.expectedError(failure.errorLine(), failure.getCause());
+    }
+    return 2;
+  }
+
+  private AsciidocFormatterConfig createConfig(int maxLineWidth) {
     AsciidocFormatterConfig.AsciidocFormatterConfigBuilder builder =
-        AsciidocFormatterConfig.builder()
-            .normalizeSetextHeadings(normalizeSetextHeadings)
-            .collapseConsecutiveBlankLines(collapseBlankLines)
-            .oneSentencePerLine(oneSentencePerLine)
-            .normalizeBlockDelimiters(normalizeBlockDelimiters)
-            .removeTrailingHeaderEqualsSign(removeTrailingHeaderEquals)
-            .titleCase(titleCase)
-            .removeTrailingWhitespace(removeTrailingWhitespace)
-            .normalizeListBullets(normalizeListBullets)
-            .normalizeOrderedListMarkers(normalizeOrderedListMarkers)
-            .ensureHeadingBlankLines(ensureHeadingBlankLines)
-            .ensureSourceDelimiters(ensureSourceDelimiters)
-            .formatTables(formatTables)
-            .tableLayout(tableLayout)
-            .tableMaxLineWidth(tableMaxLineWidth)
-            .tableBlankLines(tableBlankLines);
+        AsciidocFormatterConfig.builder();
+    transformations.applyTo(builder);
+    tables.applyTo(builder, maxLineWidth);
     return builder.build();
   }
 
-  private int handleStdin(AsciidocFormatterConfig config) {
+  private static int handleStdin(AsciidocFormatterConfig config, Diagnostics diagnostics) {
     try {
       new AsciidocFormatter(config).format(System.in, System.out);
-    } catch (IOException | UnsupportedLineEndingException e) {
-      System.err.println("Error processing input: " + e.getMessage());
+    } catch (IOException e) {
+      diagnostics.expectedError(
+          ErrorMessages.format(ErrorMessages.STANDARD_INPUT, ErrorMessages.readFailure(e)), e);
+      return 2;
+    } catch (UnsupportedLineEndingException e) {
+      diagnostics.expectedError(
+          ErrorMessages.format(ErrorMessages.STANDARD_INPUT, ErrorMessages.MIXED_LINE_ENDINGS), e);
       return 2;
     }
     return 0;
-  }
-
-  private boolean processFile(Path file, AsciidocFormatterConfig config, int totalFiles)
-      throws IOException, UnsupportedLineEndingException {
-    byte[] original = Files.readAllBytes(file);
-    byte[] formatted = new AsciidocFormatter(config).format(original);
-
-    boolean changed = !Arrays.equals(original, formatted);
-
-    if (changed) {
-      if (write) {
-        Files.write(file, formatted);
-        System.out.println("Formatted " + file);
-      } else if (check) {
-        System.out.println("Would format " + file);
-      } else {
-        if (totalFiles == 1) {
-          System.out.write(formatted);
-        } else {
-          System.out.println("Would format " + file + " (use -w to write)");
-        }
-      }
-    }
-    return changed;
-  }
-
-  private List<Path> expandToFiles(List<Path> paths) throws IOException {
-    List<Path> result = new ArrayList<>();
-    for (Path path : paths) {
-      if (Files.isDirectory(path)) {
-        try (Stream<Path> stream = Files.walk(path)) {
-          stream
-              .filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
-              .filter(p -> hasAdocExtension(p.getFileName().toString()))
-              .sorted()
-              .forEach(result::add);
-        }
-      } else {
-        result.add(path);
-      }
-    }
-    return result;
-  }
-
-  private static boolean hasAdocExtension(String filename) {
-    String lower = filename.toLowerCase(Locale.ROOT);
-    return lower.endsWith(".adoc") || lower.endsWith(".asciidoc");
   }
 }

@@ -18,8 +18,13 @@ package org.drjekyll.adocfmt;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URISyntaxException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,9 +32,12 @@ import java.nio.file.Paths;
 import java.util.Collection;
 import java.util.List;
 import org.asciidoctor.Asciidoctor;
+import org.asciidoctor.Attributes;
 import org.asciidoctor.Options;
 import org.asciidoctor.SafeMode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class AsciidocFormatterTest {
 
@@ -50,6 +58,9 @@ class AsciidocFormatterTest {
           .tableLayout(TableLayout.AUTO)
           .build();
 
+  private static final AsciidocFormatterConfig SOURCE_DELIMITERS =
+      AsciidocFormatterConfig.builder().ensureSourceDelimiters(true).build();
+
   // -------------------------------------------------------------------------
   // format(String)
   // -------------------------------------------------------------------------
@@ -65,11 +76,28 @@ class AsciidocFormatterTest {
   @Test
   void formatStringProtectsDelimitedRegions() throws UnsupportedLineEndingException {
     String input =
-        "----\nlisting block\n----\n\n"
-            + "....\nliteral block\n....\n\n"
-            + "++++\npassthrough block\n++++\n\n"
-            + "////\ncomment block\n////\n\n"
-            + "[source,java]\n----\npublic void foo() {}\n----\n";
+        """
+        ----
+        listing block
+        ----
+
+        ....
+        literal block
+        ....
+
+        ++++
+        passthrough block
+        ++++
+
+        ////
+        comment block
+        ////
+
+        [source,java]
+        ----
+        public void foo() {}
+        ----
+        """;
     assertThat(new AsciidocFormatter(ALL_OPTIONS).format(input))
         .as("protected regions must not be altered")
         .isEqualTo(input);
@@ -78,19 +106,23 @@ class AsciidocFormatterTest {
   @Test
   void keepsCommentsInTables() throws UnsupportedLineEndingException {
     String input =
-        "|===\n"
-            + "|Datum| Version |  Autor(en)kennung | Erläuterung\n"
-            + "// some comment\n"
-            + "|21.03.2026 | 1.0 | YI01623 |  Erstellung\n"
-            + "// another comment\n"
-            + "|===\n";
+        """
+        |===
+        |Datum| Version |  Autor(en)kennung | Erl\u00e4uterung
+        // some comment
+        |21.03.2026 | 1.0 | YI01623 |  Erstellung
+        // another comment
+        |===
+        """;
     String expected =
-        "|===\n"
-            + "| Datum      | Version | Autor(en)kennung | Erläuterung\n"
-            + "// some comment\n"
-            + "| 21.03.2026 | 1.0     | YI01623          | Erstellung\n"
-            + "// another comment\n"
-            + "|===\n";
+        """
+        |===
+        | Datum      | Version | Autor(en)kennung | Erl\u00e4uterung
+        // some comment
+        | 21.03.2026 | 1.0     | YI01623          | Erstellung
+        // another comment
+        |===
+        """;
     assertThat(new AsciidocFormatter(ALL_OPTIONS).format(input))
         .as("protected regions must not be altered")
         .isEqualTo(expected);
@@ -105,6 +137,216 @@ class AsciidocFormatterTest {
       Options options = Options.builder().safe(SafeMode.SAFE).standalone(false).build();
       assertThat(normalizeHtml(asciidoctor.convert(output, options)))
           .as("formatted HTML must be semantically equivalent")
+          .isEqualTo(normalizeHtml(asciidoctor.convert(input, options)));
+    }
+  }
+
+  @Test
+  void oneSentencePerLineInListItems() throws Exception {
+    AsciidocFormatterConfig config =
+        AsciidocFormatterConfig.builder().oneSentencePerLine(true).build();
+    testResource(
+        "fixtures/lists/listItemSentencesBefore.adoc",
+        "fixtures/lists/listItemSentencesAfter.adoc",
+        config);
+  }
+
+  @Test
+  void oneSentencePerLineInListItemsPreservesSemantics() throws Exception {
+    String input = readResource("fixtures/lists/listItemSentencesBefore.adoc");
+    AsciidocFormatter formatter =
+        new AsciidocFormatter(AsciidocFormatterConfig.builder().oneSentencePerLine(true).build());
+    String output = formatter.format(input);
+    assertThat(formatter.format(output)).as("idempotent").isEqualTo(output);
+    try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
+      Options options = Options.builder().safe(SafeMode.SAFE).standalone(false).build();
+      assertThat(normalizeHtml(asciidoctor.convert(output, options)))
+          .isEqualTo(normalizeHtml(asciidoctor.convert(input, options)));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "listBullets, ASTERISK, Asterisk",
+    "listBullets, HYPHEN, Hyphen",
+    "listNesting, ASTERISK, Asterisk",
+    "listNesting, HYPHEN, Hyphen"
+  })
+  void normalizesListBulletsToConfiguredBullet(
+      String fixture, ListBullet bullet, String expectedSuffix) throws Exception {
+    testResource(
+        "fixtures/lists/" + fixture + "Before.adoc",
+        "fixtures/lists/" + fixture + expectedSuffix + "After.adoc",
+        listBulletsConfig(bullet));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "listBullets, ASTERISK",
+    "listBullets, HYPHEN",
+    "listNesting, ASTERISK",
+    "listNesting, HYPHEN"
+  })
+  void listBulletNormalizationPreservesSemantics(String fixture, ListBullet bullet)
+      throws Exception {
+    String input = readResource("fixtures/lists/" + fixture + "Before.adoc");
+    String output = new AsciidocFormatter(listBulletsConfig(bullet)).format(input);
+    try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
+      Options options = Options.builder().safe(SafeMode.SAFE).standalone(false).build();
+      assertThat(normalizeHtml(asciidoctor.convert(output, options)))
+          .isEqualTo(normalizeHtml(asciidoctor.convert(input, options)));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "listBullets, ASTERISK",
+    "listBullets, HYPHEN",
+    "listNesting, ASTERISK",
+    "listNesting, HYPHEN"
+  })
+  void listBulletNormalizationIsIdempotent(String fixture, ListBullet bullet) throws Exception {
+    AsciidocFormatter formatter = new AsciidocFormatter(listBulletsConfig(bullet));
+    String output = formatter.format(readResource("fixtures/lists/" + fixture + "Before.adoc"));
+    assertThat(formatter.format(output)).isEqualTo(output);
+  }
+
+  @Test
+  void oneSentencePerLineKeepsTemplateTagsIntact() throws Exception {
+    AsciidocFormatterConfig config =
+        AsciidocFormatterConfig.builder().oneSentencePerLine(true).build();
+    testResource(
+        "fixtures/templates/templateTagsBefore.adoc",
+        "fixtures/templates/templateTagsAfter.adoc",
+        config);
+  }
+
+  @Test
+  void oneSentencePerLineWithTemplateTagsPreservesSemantics() throws Exception {
+    String input = readResource("fixtures/templates/templateTagsBefore.adoc");
+    AsciidocFormatter formatter =
+        new AsciidocFormatter(AsciidocFormatterConfig.builder().oneSentencePerLine(true).build());
+    String output = formatter.format(input);
+    try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
+      Options options = Options.builder().safe(SafeMode.SAFE).standalone(false).build();
+      assertThat(normalizeHtml(asciidoctor.convert(output, options)))
+          .isEqualTo(normalizeHtml(asciidoctor.convert(input, options)));
+    }
+  }
+
+  @Test
+  void oneSentencePerLineWithTemplateTagsIsIdempotent() throws Exception {
+    String input = readResource("fixtures/templates/templateTagsBefore.adoc");
+    AsciidocFormatter formatter =
+        new AsciidocFormatter(AsciidocFormatterConfig.builder().oneSentencePerLine(true).build());
+    String output = formatter.format(input);
+    assertThat(formatter.format(output)).isEqualTo(output);
+  }
+
+  @Test
+  void keepsFrontMatter() throws Exception {
+    testResource(
+        "fixtures/frontmatter/frontMatterBefore.adoc",
+        "fixtures/frontmatter/frontMatterAfter.adoc",
+        ALL_OPTIONS);
+  }
+
+  @Test
+  void keepsFrontMatterWithDefaultOptions() throws Exception {
+    String input = readResource("fixtures/frontmatter/frontMatterBefore.adoc");
+    String frontMatter = input.substring(0, input.indexOf("= Doc"));
+    assertThat(new AsciidocFormatter(AsciidocFormatterConfig.builder().build()).format(input))
+        .startsWith(frontMatter + "= Doc\n");
+  }
+
+  @Test
+  void frontMatterIsIdempotentAndPreservesSemantics() throws Exception {
+    String input = readResource("fixtures/frontmatter/frontMatterBefore.adoc");
+    // title case changes the text of headings on purpose, so it is left out here
+    AsciidocFormatter formatter =
+        new AsciidocFormatter(
+            AsciidocFormatterConfig.builder()
+                .normalizeSetextHeadings(true)
+                .collapseConsecutiveBlankLines(true)
+                .oneSentencePerLine(true)
+                .normalizeBlockDelimiters(true)
+                .removeTrailingHeaderEqualsSign(true)
+                .removeTrailingWhitespace(true)
+                .normalizeListBullets(true)
+                .normalizeOrderedListMarkers(true)
+                .ensureHeadingBlankLines(true)
+                .ensureSourceDelimiters(true)
+                .build());
+    String output = formatter.format(input);
+    assertThat(output).startsWith(input.substring(0, input.indexOf("= Doc")));
+    assertThat(formatter.format(output)).as("idempotent").isEqualTo(output);
+    assertThat(output).as("trailing newline").endsWith("\n").doesNotEndWith("\n\n");
+    try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
+      Options options = Options.builder().safe(SafeMode.SAFE).standalone(false).build();
+      Options skipFrontMatter =
+          Options.builder()
+              .safe(SafeMode.SAFE)
+              .standalone(false)
+              .attributes(Attributes.builder().attribute("skip-front-matter").build())
+              .build();
+      assertThat(normalizeHtml(asciidoctor.convert(output, options)))
+          .isEqualTo(normalizeHtml(asciidoctor.convert(input, options)));
+      assertThat(normalizeHtml(asciidoctor.convert(output, skipFrontMatter)))
+          .isEqualTo(normalizeHtml(asciidoctor.convert(input, skipFrontMatter)));
+    }
+  }
+
+  @Test
+  void keepsTrailingWhitespaceInFrontMatter() throws UnsupportedLineEndingException {
+    String input = "---\ntitle: Foo.  \n---\nText.  \n";
+    assertThat(new AsciidocFormatter(ALL_OPTIONS).format(input))
+        .isEqualTo("---\ntitle: Foo.  \n---\nText.\n");
+  }
+
+  @Test
+  void keepsFrontMatterWithoutDocument() throws UnsupportedLineEndingException {
+    String input = "---\ntitle: Foo. Bar baz.\n---\n";
+    assertThat(new AsciidocFormatter(ALL_OPTIONS).format(input)).isEqualTo(input);
+  }
+
+  @Test
+  void keepsFrontMatterWithCrlfLineEndings() throws UnsupportedLineEndingException {
+    String input = "---\r\ntitle: Foo. Bar baz.\r\n---\r\nOne. Two.\r\n";
+    assertThat(new AsciidocFormatter(ALL_OPTIONS).format(input))
+        .isEqualTo("---\r\ntitle: Foo. Bar baz.\r\n---\r\nOne.\r\nTwo.\r\n");
+  }
+
+  @Test
+  void formatsUnclosedFrontMatterAsDocument() throws UnsupportedLineEndingException {
+    String input = "---\ntitle: Foo. Bar baz.\n";
+    assertThat(new AsciidocFormatter(ALL_OPTIONS).format(input))
+        .isEqualTo("---\ntitle: Foo.\nBar baz.\n");
+  }
+
+  @Test
+  void formatsDashesThatDoNotStartTheDocument() throws UnsupportedLineEndingException {
+    String input = "Intro.\n\n---\ntitle: Foo. Bar baz.\n---\n";
+    assertThat(new AsciidocFormatter(ALL_OPTIONS).format(input))
+        .isEqualTo("Intro.\n\n---\ntitle: Foo.\nBar baz.\n---\n");
+  }
+
+  @Test
+  void formatStringPreservesCalloutSemantics() throws UnsupportedLineEndingException {
+    String input =
+        """
+        [source,ruby]
+        ----
+        require 'sinatra' <1>
+        get '/hi' do <2>
+        ----
+        <1> Library import
+        <2> URL mapping
+        """;
+    String output = new AsciidocFormatter(ALL_OPTIONS).format(input);
+    assertThat(output).isEqualTo(input);
+    try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
+      Options options = Options.builder().safe(SafeMode.SAFE).standalone(false).build();
+      assertThat(normalizeHtml(asciidoctor.convert(output, options)))
           .isEqualTo(normalizeHtml(asciidoctor.convert(input, options)));
     }
   }
@@ -130,7 +372,7 @@ class AsciidocFormatterTest {
     AsciidocFormatter formatter =
         new AsciidocFormatter(
             AsciidocFormatterConfig.builder().removeTrailingHeaderEqualsSign(true).build());
-    assertThat(formatter.format("== Title ==")).isEqualTo("== Title\n");
+    assertThat(formatter.format("== Title ==")).isEqualTo("== Title" + System.lineSeparator());
   }
 
   @Test
@@ -141,6 +383,8 @@ class AsciidocFormatterTest {
   }
 
   @Test
+  // The test breaks the nullness contract on purpose, to check the run-time precondition.
+  @SuppressWarnings("NullAway")
   void formatStringNullThrows() {
     AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
     assertThatThrownBy(() -> formatter.format((String) null))
@@ -158,6 +402,33 @@ class AsciidocFormatterTest {
             .normalizeBlockDelimiters(true)
             .removeTrailingHeaderEqualsSign(true)
             .build());
+  }
+
+  @Test
+  void sourceDelimitersFollowBlockMetadata() throws Exception {
+    testResource(
+        "fixtures/source/blockMetadataBefore.adoc",
+        "fixtures/source/blockMetadataAfter.adoc",
+        SOURCE_DELIMITERS);
+  }
+
+  @Test
+  void sourceDelimitersAfterBlockMetadataAreIdempotent() throws Exception {
+    AsciidocFormatter formatter = new AsciidocFormatter(SOURCE_DELIMITERS);
+    String output = formatter.format(readResource("fixtures/source/blockMetadataBefore.adoc"));
+
+    assertThat(formatter.format(output)).isEqualTo(output);
+  }
+
+  @Test
+  void sourceDelimitersAfterBlockMetadataPreserveSemantics() throws Exception {
+    String input = readResource("fixtures/source/blockMetadataBefore.adoc");
+    String output = new AsciidocFormatter(SOURCE_DELIMITERS).format(input);
+    try (Asciidoctor asciidoctor = Asciidoctor.Factory.create()) {
+      Options options = Options.builder().safe(SafeMode.SAFE).standalone(false).build();
+      assertThat(normalizeHtml(asciidoctor.convert(output, options)))
+          .isEqualTo(normalizeHtml(asciidoctor.convert(input, options)));
+    }
   }
 
   @Test
@@ -190,6 +461,38 @@ class AsciidocFormatterTest {
         ALL_OPTIONS);
   }
 
+  @Test
+  void keepsCellContinuationLines() throws Exception {
+    testResource(
+        "fixtures/table/continuationLines.adoc",
+        "fixtures/table/continuationLines.adoc",
+        ALL_OPTIONS);
+  }
+
+  @Test
+  void keepsCellContinuationLinesThatStartNewCell() throws Exception {
+    testResource(
+        "fixtures/table/continuationLineWithCell.adoc",
+        "fixtures/table/continuationLineWithCell.adoc",
+        ALL_OPTIONS);
+  }
+
+  @Test
+  void keepsCellStyleOperatorsInTables() throws Exception {
+    testResource(
+        "fixtures/table/cellStyleOperators.adoc",
+        "fixtures/table/cellStyleOperators.adoc",
+        ALL_OPTIONS);
+  }
+
+  @Test
+  void keepsPreprocessorDirectivesInTables() throws Exception {
+    testResource(
+        "fixtures/table/preprocessorDirectives.adoc",
+        "fixtures/table/preprocessorDirectives.adoc",
+        ALL_OPTIONS);
+  }
+
   // -------------------------------------------------------------------------
   // format(CharSequence)
   // -------------------------------------------------------------------------
@@ -199,8 +502,8 @@ class AsciidocFormatterTest {
     AsciidocFormatter formatter =
         new AsciidocFormatter(
             AsciidocFormatterConfig.builder().removeTrailingHeaderEqualsSign(true).build());
-    assertThat(formatter.format((CharSequence) new StringBuilder("== Title ==")))
-        .isEqualTo("== Title\n");
+    assertThat(formatter.format((CharSequence) "== Title =="))
+        .isEqualTo("== Title" + System.lineSeparator());
   }
 
   @Test
@@ -213,6 +516,8 @@ class AsciidocFormatterTest {
   }
 
   @Test
+  // The test breaks the nullness contract on purpose, to check the run-time precondition.
+  @SuppressWarnings("NullAway")
   void formatCharSequenceNullThrows() {
     AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
     assertThatThrownBy(() -> formatter.format((CharSequence) null))
@@ -254,6 +559,82 @@ class AsciidocFormatterTest {
   }
 
   @Test
+  void formatBytesRejectsBinaryInput() {
+    AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
+    byte[] input = allByteValues();
+    assertThatThrownBy(() -> formatter.format(input)).isInstanceOf(NonTextInputException.class);
+  }
+
+  @Test
+  void formatBytesRejectsTextWithEscapeCharacter() {
+    AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
+    byte[] input = "= Title\n\n\u001B[31mred\u001B[0m text\n".getBytes(StandardCharsets.UTF_8);
+    assertThatThrownBy(() -> formatter.format(input)).isInstanceOf(NonTextInputException.class);
+  }
+
+  @Test
+  void formatBytesRejectsTextWithNulCharacter() {
+    AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
+    byte[] input = "= Title\n\nSome\u0000text\n".getBytes(StandardCharsets.UTF_8);
+    assertThatThrownBy(() -> formatter.format(input)).isInstanceOf(NonTextInputException.class);
+  }
+
+  @Test
+  void formatBytesAcceptsUtf16WithByteOrderMark() throws Exception {
+    AsciidocFormatter formatter =
+        new AsciidocFormatter(
+            AsciidocFormatterConfig.builder().removeTrailingWhitespace(true).build());
+    byte[] input = "= Title  \n\nSome text.\n".getBytes(StandardCharsets.UTF_16);
+    byte[] output = formatter.format(input);
+    assertThat(output).isEqualTo("= Title\n\nSome text.\n".getBytes(StandardCharsets.UTF_16));
+  }
+
+  @Test
+  void formatBytesAcceptsIso88591() throws Exception {
+    AsciidocFormatter formatter =
+        new AsciidocFormatter(
+            AsciidocFormatterConfig.builder().removeTrailingWhitespace(true).build());
+    String text = "= Überschrift\n\nDer Bär läuft über die Straße und grüßt die Möwe.  \n";
+    byte[] output = formatter.format(text.getBytes(StandardCharsets.ISO_8859_1));
+    assertThat(output)
+        .isEqualTo(
+            "= Überschrift\n\nDer Bär läuft über die Straße und grüßt die Möwe.\n"
+                .getBytes(StandardCharsets.ISO_8859_1));
+  }
+
+  @Test
+  void formatBytesAcceptsWindows1252() throws Exception {
+    AsciidocFormatter formatter =
+        new AsciidocFormatter(
+            AsciidocFormatterConfig.builder().removeTrailingWhitespace(true).build());
+    Charset windows1252 = Charset.forName("windows-1252");
+    String text = "= Preise\n\nDas „Angebot“ kostet 20 € – oder 25 € mit Versand.  \n";
+    byte[] output = formatter.format(text.getBytes(windows1252));
+    assertThat(output)
+        .isEqualTo(
+            "= Preise\n\nDas „Angebot“ kostet 20 € – oder 25 € mit Versand.\n"
+                .getBytes(windows1252));
+  }
+
+  @Test
+  void formatStreamRejectsBinaryInput() {
+    AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
+    ByteArrayInputStream in = new ByteArrayInputStream(allByteValues());
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    assertThatThrownBy(() -> formatter.format(in, out)).isInstanceOf(NonTextInputException.class);
+  }
+
+  private static byte[] allByteValues() {
+    byte[] bytes = new byte[256];
+    for (int i = 0; i < bytes.length; i++) {
+      bytes[i] = (byte) i;
+    }
+    return bytes;
+  }
+
+  @Test
+  // The test breaks the nullness contract on purpose, to check the run-time precondition.
+  @SuppressWarnings("NullAway")
   void formatBytesNullThrows() {
     AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
     assertThatThrownBy(() -> formatter.format((byte[]) null))
@@ -287,6 +668,8 @@ class AsciidocFormatterTest {
   }
 
   @Test
+  // The test breaks the nullness contract on purpose, to check the run-time precondition.
+  @SuppressWarnings("NullAway")
   void formatStreamNullInputThrows() {
     AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
     assertThatThrownBy(() -> formatter.format((InputStream) null, new ByteArrayOutputStream()))
@@ -294,6 +677,8 @@ class AsciidocFormatterTest {
   }
 
   @Test
+  // The test breaks the nullness contract on purpose, to check the run-time precondition.
+  @SuppressWarnings("NullAway")
   void formatStreamNullOutputThrows() {
     AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
     assertThatThrownBy(
@@ -340,6 +725,8 @@ class AsciidocFormatterTest {
   }
 
   @Test
+  // The test breaks the nullness contract on purpose, to check the run-time precondition.
+  @SuppressWarnings("NullAway")
   void formatCollectionNullThrows() {
     AsciidocFormatter formatter = new AsciidocFormatter(AsciidocFormatterConfig.builder().build());
     assertThatThrownBy(() -> formatter.format((Collection<String>) null))
@@ -365,26 +752,31 @@ class AsciidocFormatterTest {
     String input = "line1";
     String output = formatter.format(input);
 
-    assertThat(output).isEqualTo("line1\n");
+    assertThat(output).isEqualTo("line1" + System.lineSeparator());
   }
 
   // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------
 
-  private void testResource(String beforeRes, String afterRes, AsciidocFormatterConfig config)
+  private static void testResource(
+      String beforeRes, String afterRes, AsciidocFormatterConfig config)
       throws IOException, URISyntaxException, UnsupportedLineEndingException {
     String before = readResource(beforeRes);
     String after = readResource(afterRes);
     assertThat(new AsciidocFormatter(config).format(before)).isEqualTo(after);
   }
 
-  private String readResource(String path) throws IOException, URISyntaxException {
+  private static AsciidocFormatterConfig listBulletsConfig(ListBullet bullet) {
+    return AsciidocFormatterConfig.builder().normalizeListBullets(true).listBullet(bullet).build();
+  }
+
+  private static String readResource(String path) throws IOException, URISyntaxException {
     Path p = Paths.get(ClassLoader.getSystemResource(path).toURI());
     return Files.readString(p, StandardCharsets.UTF_8);
   }
 
-  private String normalizeHtml(String html) {
+  private static String normalizeHtml(String html) {
     return html.replaceAll("\\s+", " ").trim();
   }
 }

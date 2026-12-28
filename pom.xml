@@ -4,7 +4,7 @@
 
   <groupId>org.drjekyll</groupId>
   <artifactId>adocfmt-parent</artifactId>
-  <version>0.3.1</version>
+  <version>0.4.0</version>
   <packaging>pom</packaging>
 
   <name>adocfmt-parent</name>
@@ -57,6 +57,30 @@
     <maven.compiler.release>17</maven.compiler.release>
     <delombok.output>${project.build.outputDirectory}/delombok</delombok.output>
     <lombok.version>1.18.48</lombok.version>
+    <icu4j.version>79.1</icu4j.version>
+    <archunit.version>1.5.1</archunit.version>
+    <japicmp.version>1.0.0</japicmp.version>
+    <japicmp.skip>false</japicmp.skip>
+    <jspecify.version>1.0.1</jspecify.version>
+    <asciidoctorj.version>3.1.0</asciidoctorj.version>
+    <picocli.version>4.7.7</picocli.version>
+    <errorprone.version>2.54.0</errorprone.version>
+    <nullaway.version>0.14.4</nullaway.version>
+    <spotbugs.version>4.10.5.0</spotbugs.version>
+    <findsecbugs.version>1.14.0</findsecbugs.version>
+    <pmd.version>7.30.0</pmd.version>
+    <!-- Spotless formats in place; CI passes -Dspotless.goal=check to fail on unformatted files. -->
+    <spotless.goal>apply</spotless.goal>
+    <!-- Coverage gate of every module, the same as the CI rule (min-coverage-overall in ci.yml), so
+         that a local verify fails whenever CI would. A module may only raise it. -->
+    <jacoco.minimum.coverage>0.80</jacoco.minimum.coverage>
+    <!-- Empty defaults for the two parts of Surefire's argLine: JaCoCo sets jacocoArgLine
+         (prepare-agent), and -DargLine=... on the command line adds JVM options. Both must exist,
+         or Surefire passes the literal text "@{jacocoArgLine}" when JaCoCo is skipped. -->
+    <jacocoArgLine/>
+    <argLine/>
+    <!-- `-pl cli -am -Dtest=SomeCliTest` must not fail in core, where no test matches. -->
+    <surefire.failIfNoSpecifiedTests>false</surefire.failIfNoSpecifiedTests>
   </properties>
 
   <dependencyManagement>
@@ -67,9 +91,39 @@
         <version>6.1.3</version>
       </dependency>
       <dependency>
+        <groupId>com.tngtech.archunit</groupId>
+        <artifactId>archunit-junit5</artifactId>
+        <version>${archunit.version}</version>
+      </dependency>
+      <dependency>
         <groupId>org.assertj</groupId>
         <artifactId>assertj-core</artifactId>
         <version>3.27.7</version>
+      </dependency>
+      <dependency>
+        <groupId>com.ibm.icu</groupId>
+        <artifactId>icu4j</artifactId>
+        <version>${icu4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.jspecify</groupId>
+        <artifactId>jspecify</artifactId>
+        <version>${jspecify.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.asciidoctor</groupId>
+        <artifactId>asciidoctorj</artifactId>
+        <version>${asciidoctorj.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>info.picocli</groupId>
+        <artifactId>picocli</artifactId>
+        <version>${picocli.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>info.picocli</groupId>
+        <artifactId>picocli-codegen</artifactId>
+        <version>${picocli.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>
@@ -77,6 +131,41 @@
   <build>
     <pluginManagement>
       <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-antrun-plugin</artifactId>
+          <version>3.2.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.codehaus.mojo</groupId>
+          <artifactId>exec-maven-plugin</artifactId>
+          <version>3.8.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.asciidoctor</groupId>
+          <artifactId>asciidoctor-maven-plugin</artifactId>
+          <version>3.3.0</version>
+        </plugin>
+        <plugin>
+          <groupId>com.diffplug.spotless</groupId>
+          <artifactId>spotless-maven-plugin</artifactId>
+          <version>3.12.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.jacoco</groupId>
+          <artifactId>jacoco-maven-plugin</artifactId>
+          <version>0.8.16</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-shade-plugin</artifactId>
+          <version>3.6.2</version>
+        </plugin>
+        <plugin>
+          <groupId>com.akathist.maven.plugins.launch4j</groupId>
+          <artifactId>launch4j-maven-plugin</artifactId>
+          <version>2.7.0</version>
+        </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-clean-plugin</artifactId>
@@ -110,7 +199,22 @@
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
-          <version>3.6.1</version>
+          <version>3.7.0</version>
+          <configuration>
+            <!-- @{...} is resolved late, after prepare-agent has set jacocoArgLine; ${argLine} takes
+                 the command line value. A heap dump of an OutOfMemoryError lands in target/, where
+                 CI uploads it. -->
+            <argLine>@{jacocoArgLine} ${argLine} -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=${project.build.directory}</argLine>
+            <!-- Silences AsciidoctorJ's console logging of the invalid documents the tests use. -->
+            <systemPropertyVariables>
+              <java.util.logging.config.file>${maven.multiModuleProjectDirectory}/.mvn/test-logging.properties</java.util.logging.config.file>
+              <!-- ArchUnit logs through SLF4J; without a provider SLF4J would announce that. -->
+              <slf4j.internal.verbosity>ERROR</slf4j.internal.verbosity>
+              <!-- Lets the tests of the command line compare its version output with the POM. -->
+              <adocfmt.projectVersion>${project.version}</adocfmt.projectVersion>
+            </systemPropertyVariables>
+            <!-- forkCount stays at its default of 1: 2 forks took as long, 4 longer (2026-12). -->
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
@@ -118,6 +222,13 @@
           <version>3.16.0</version>
           <configuration>
             <parameters>true</parameters>
+            <!-- Every warning fails the build (main and test sources), so none pile up. -->
+            <failOnWarning>true</failOnWarning>
+            <compilerArgs>
+              <!-- -processing: javac warns that no annotation processor claims picocli's annotations.
+                   picocli reads them by reflection at run time; there is nothing to fix. -->
+              <arg>-Xlint:all,-processing</arg>
+            </compilerArgs>
             <annotationProcessorPaths>
               <path>
                 <groupId>org.projectlombok</groupId>
@@ -128,9 +239,134 @@
           </configuration>
         </plugin>
         <plugin>
+          <!-- SBOM of each release (issue #61). Bound to no phase, so ordinary builds stay fast; the
+               release workflow calls makeAggregateBom, which covers core and cli. Test and provided
+               dependencies (Lombok, JSpecify) are not shipped and stay out. -->
+          <groupId>org.cyclonedx</groupId>
+          <artifactId>cyclonedx-maven-plugin</artifactId>
+          <version>2.9.3</version>
+          <configuration>
+            <projectType>application</projectType>
+            <includeProvidedScope>false</includeProvidedScope>
+            <outputFormat>json</outputFormat>
+            <outputName>adocfmt-${project.version}.cdx</outputName>
+          </configuration>
+        </plugin>
+        <plugin>
           <groupId>org.sonatype.central</groupId>
           <artifactId>central-publishing-maven-plugin</artifactId>
           <version>0.12.0</version>
+        </plugin>
+        <plugin>
+          <!-- Delombok writes the sources the Javadoc plugin reads. Declared in the modules with
+               Java sources only: in this parent it warned "no source to process". -->
+          <groupId>org.projectlombok</groupId>
+          <artifactId>lombok-maven-plugin</artifactId>
+          <version>1.18.20.0</version>
+          <configuration>
+            <sourceDirectory>src/main/java</sourceDirectory>
+            <outputDirectory>${delombok.output}</outputDirectory>
+            <addOutputDirectory>false</addOutputDirectory>
+          </configuration>
+          <dependencies>
+            <dependency>
+              <groupId>org.projectlombok</groupId>
+              <artifactId>lombok</artifactId>
+              <version>${lombok.version}</version>
+            </dependency>
+          </dependencies>
+          <executions>
+            <execution>
+              <goals>
+                <goal>delombok</goal>
+              </goals>
+              <phase>generate-sources</phase>
+            </execution>
+          </executions>
+        </plugin>
+        <plugin>
+          <!-- Static analysis of the bytecode, with security checks (issue #77). -->
+          <groupId>com.github.spotbugs</groupId>
+          <artifactId>spotbugs-maven-plugin</artifactId>
+          <version>${spotbugs.version}</version>
+          <configuration>
+            <effort>Max</effort>
+            <threshold>Low</threshold>
+            <excludeFilterFile>${maven.multiModuleProjectDirectory}/config/spotbugs/exclude.xml</excludeFilterFile>
+            <!-- target/spotbugsSarif.json of each module; CI uploads it to code scanning. -->
+            <sarifOutput>true</sarifOutput>
+            <plugins>
+              <plugin>
+                <groupId>com.h3xstream.findsecbugs</groupId>
+                <artifactId>findsecbugs-plugin</artifactId>
+                <version>${findsecbugs.version}</version>
+              </plugin>
+            </plugins>
+          </configuration>
+          <executions>
+            <execution>
+              <goals>
+                <goal>check</goal>
+              </goals>
+            </execution>
+          </executions>
+        </plugin>
+        <plugin>
+          <!-- Design smells, dead code and duplicated logic (issues #78 and #119). Declared in the
+               modules with Java sources. -->
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-pmd-plugin</artifactId>
+          <version>3.28.0</version>
+          <configuration>
+            <rulesets>
+              <ruleset>${maven.multiModuleProjectDirectory}/config/pmd/ruleset.xml</ruleset>
+            </rulesets>
+            <targetJdk>${maven.compiler.release}</targetJdk>
+            <includeTests>true</includeTests>
+            <printFailingErrors>true</printFailingErrors>
+            <!-- No cross-reference report is published. -->
+            <linkXRef>false</linkXRef>
+            <!-- PMD warns that it takes the platform classes from the running JDK, which is fine for
+                 analysis; .mvn/jvm.config silences that one logger, because CI fails on warnings. -->
+            <!-- Incremental analysis, cached in target/pmd/pmd.cache. -->
+            <analysisCache>true</analysisCache>
+            <minimumTokens>100</minimumTokens>
+            <excludeRoots>
+              <excludeRoot>${delombok.output}</excludeRoot>
+            </excludeRoots>
+          </configuration>
+          <dependencies>
+            <dependency>
+              <groupId>net.sourceforge.pmd</groupId>
+              <artifactId>pmd-core</artifactId>
+              <version>${pmd.version}</version>
+            </dependency>
+            <dependency>
+              <groupId>net.sourceforge.pmd</groupId>
+              <artifactId>pmd-java</artifactId>
+              <version>${pmd.version}</version>
+            </dependency>
+          </dependencies>
+          <executions>
+            <!-- pmd.sarif.json for code scanning. First, so it is written before the check fails;
+                 the analysis cache makes the second run of PMD cheap. -->
+            <execution>
+              <id>sarif</id>
+              <goals>
+                <goal>pmd</goal>
+              </goals>
+              <phase>verify</phase>
+              <configuration>
+                <format>net.sourceforge.pmd.renderers.SarifRenderer</format>
+              </configuration>
+            </execution>
+            <execution>
+              <goals>
+                <goal>check</goal>
+                <goal>cpd-check</goal>
+              </goals>
+            </execution>
+          </executions>
         </plugin>
       </plugins>
     </pluginManagement>
@@ -138,23 +374,37 @@
       <plugin>
         <groupId>com.diffplug.spotless</groupId>
         <artifactId>spotless-maven-plugin</artifactId>
-        <version>3.10.4</version>
         <inherited>false</inherited>
         <configuration>
+          <!-- Skips files unchanged since the last run. The index lives outside target/, so that
+               `mvn clean` keeps it; a fresh checkout (CI) has none and checks every file. -->
+          <upToDateChecking>
+            <enabled>true</enabled>
+            <indexFile>${maven.multiModuleProjectDirectory}/.cache/spotless/${project.artifactId}.index</indexFile>
+          </upToDateChecking>
           <java>
             <includes>
               <include>**/*.java</include>
             </includes>
             <excludes>
               <exclude>**/target/**/*.java</exclude>
+              <exclude>.claude/worktrees/**</exclude>
             </excludes>
-            <googleJavaFormat/>
+            <!-- Pinned: the default depends on the JDK that runs Maven, so two machines could disagree.
+                 Needs JDK 21, see the profile spotless-unsupported-jdk. -->
+            <googleJavaFormat>
+              <version>2.0.0</version>
+            </googleJavaFormat>
             <removeUnusedImports/>
           </java>
           <pom>
             <includes>
               <include>**/pom.xml</include>
             </includes>
+            <excludes>
+              <exclude>**/target/**</exclude>
+              <exclude>.claude/worktrees/**</exclude>
+            </excludes>
             <sortPom>
               <expandEmptyElements>false</expandEmptyElements>
             </sortPom>
@@ -163,34 +413,197 @@
             <includes>
               <include>**/*.md</include>
             </includes>
+            <excludes>
+              <!-- Generated by Release Please, which does not format like flexmark. -->
+              <exclude>CHANGELOG.md</exclude>
+              <exclude>**/target/**</exclude>
+              <exclude>.claude/worktrees/**</exclude>
+            </excludes>
             <flexmark/>
           </markdown>
         </configuration>
         <executions>
           <execution>
             <goals>
-              <goal>apply</goal>
+              <goal>${spotless.goal}</goal>
             </goals>
             <phase>process-sources</phase>
           </execution>
         </executions>
       </plugin>
       <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-enforcer-plugin</artifactId>
-        <version>3.6.3</version>
+        <!-- Measures and checks every module; the gate is jacoco.minimum.coverage. -->
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
         <executions>
           <execution>
-            <id>enforce-maven</id>
+            <id>prepare-agent</id>
+            <goals>
+              <goal>prepare-agent</goal>
+            </goals>
+            <configuration>
+              <!-- Not argLine, so that -DargLine=... on the command line does not replace the agent. -->
+              <propertyName>jacocoArgLine</propertyName>
+            </configuration>
+          </execution>
+          <execution>
+            <id>report</id>
+            <goals>
+              <goal>report</goal>
+            </goals>
+            <phase>verify</phase>
+          </execution>
+          <execution>
+            <id>check</id>
+            <goals>
+              <goal>check</goal>
+            </goals>
+            <phase>verify</phase>
+            <configuration>
+              <rules>
+                <rule>
+                  <element>BUNDLE</element>
+                  <limits>
+                    <limit>
+                      <counter>INSTRUCTION</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${jacoco.minimum.coverage}</minimum>
+                    </limit>
+                    <limit>
+                      <counter>LINE</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${jacoco.minimum.coverage}</minimum>
+                    </limit>
+                    <limit>
+                      <counter>BRANCH</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${jacoco.minimum.coverage}</minimum>
+                    </limit>
+                  </limits>
+                </rule>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.7.0</version>
+        <dependencies>
+          <dependency>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>extra-enforcer-rules</artifactId>
+            <version>1.14.0</version>
+          </dependency>
+        </dependencies>
+        <executions>
+          <execution>
+            <id>enforce-build-rules</id>
             <goals>
               <goal>enforce</goal>
             </goals>
             <configuration>
               <rules>
                 <requireMavenVersion>
-                  <version>3.6.3</version>
+                  <version>3.10.3</version>
                 </requireMavenVersion>
+                <requireJavaVersion>
+                  <version>[17,)</version>
+                </requireJavaVersion>
+                <requirePluginVersions/>
+                <dependencyConvergence/>
+                <requireUpperBoundDeps/>
+                <banDuplicatePomDependencyVersions/>
+                <banDynamicVersions/>
+                <reactorModuleConvergence/>
               </rules>
+            </configuration>
+          </execution>
+          <execution>
+            <!-- Users run on Java 17: fail if a runtime dependency (everything the shaded cli jar
+                 contains) needs a newer Java. Bound to verify, after the reactor jars exist. -->
+            <id>enforce-bytecode-version</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <phase>verify</phase>
+            <configuration>
+              <rules>
+                <enforceBytecodeVersion>
+                  <maxJdkVersion>${maven.compiler.release}</maxJdkVersion>
+                  <ignoredScopes>
+                    <ignoredScope>test</ignoredScope>
+                    <ignoredScope>provided</ignoredScope>
+                  </ignoredScopes>
+                </enforceBytecodeVersion>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.11.0</version>
+        <executions>
+          <execution>
+            <id>analyze-dependencies</id>
+            <goals>
+              <goal>analyze-only</goal>
+            </goals>
+            <phase>verify</phase>
+            <configuration>
+              <failOnWarning>true</failOnWarning>
+              <ignoredUnusedDeclaredDependencies>
+                <!-- Annotation-only: the annotations are processed at compile time or are not
+                     needed in the class files, so the bytecode analysis cannot see the usage. -->
+                <ignoredUnusedDeclaredDependency>org.projectlombok:lombok</ignoredUnusedDeclaredDependency>
+                <ignoredUnusedDeclaredDependency>org.jspecify:jspecify</ignoredUnusedDeclaredDependency>
+                <!-- Generates the man page while the module is built; provided, so that it is not shaded. -->
+                <ignoredUnusedDeclaredDependency>info.picocli:picocli-codegen</ignoredUnusedDeclaredDependency>
+                <!-- junit-jupiter is an aggregator without classes of its own ... -->
+                <ignoredUnusedDeclaredDependency>org.junit.jupiter:junit-jupiter</ignoredUnusedDeclaredDependency>
+                <!-- asciidoctorj is the implementation the tests run against ... -->
+                <ignoredUnusedDeclaredDependency>org.asciidoctor:asciidoctorj</ignoredUnusedDeclaredDependency>
+                <!-- An aggregator like junit-jupiter: the API and the engine come with it. -->
+                <ignoredUnusedDeclaredDependency>com.tngtech.archunit:archunit-junit5</ignoredUnusedDeclaredDependency>
+              </ignoredUnusedDeclaredDependencies>
+              <ignoredUsedUndeclaredDependencies>
+                <!-- ... so the artifacts it brings in are used without being declared. -->
+                <ignoredUsedUndeclaredDependency>org.junit.jupiter:junit-jupiter-*</ignoredUsedUndeclaredDependency>
+                <!-- ... while they compile against the API it brings in. -->
+                <ignoredUsedUndeclaredDependency>org.asciidoctor:asciidoctorj-api</ignoredUsedUndeclaredDependency>
+                <ignoredUsedUndeclaredDependency>com.tngtech.archunit:archunit*</ignoredUsedUndeclaredDependency>
+              </ignoredUsedUndeclaredDependencies>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- The Javadoc plugin skips its run while its stale data is unchanged, and that data only
+             records the file list and the timestamp of the delombok directory: an incremental build
+             skipped Javadoc, and its doclint warnings, after an edit to an existing file. Deleting
+             the stale data before the package phase makes Javadoc run in every build. -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-clean-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>remove-javadoc-stale-data</id>
+            <goals>
+              <goal>clean</goal>
+            </goals>
+            <phase>prepare-package</phase>
+            <configuration>
+              <excludeDefaultDirectories>true</excludeDefaultDirectories>
+              <filesets>
+                <fileset>
+                  <directory>${project.build.directory}</directory>
+                  <includes>
+                    <include>maven-javadoc-plugin-stale-data.txt</include>
+                  </includes>
+                </fileset>
+              </filesets>
             </configuration>
           </execution>
         </executions>
@@ -201,7 +614,13 @@
         <version>3.12.0</version>
         <configuration>
           <sourcepath>${delombok.output}</sourcepath>
-          <doclint>none</doclint>
+          <!-- Every doclint group, missing comments included, for the public API only: the root
+               package org.drjekyll.adocfmt, not internal or cli. Any warning fails the build. -->
+          <doclint>all</doclint>
+          <additionalOptions>
+            <additionalOption>-Xdoclint/package:org.drjekyll.adocfmt</additionalOption>
+          </additionalOptions>
+          <failOnWarnings>true</failOnWarnings>
         </configuration>
         <executions>
           <execution>
@@ -212,35 +631,98 @@
           </execution>
         </executions>
       </plugin>
-      <plugin>
-        <groupId>org.projectlombok</groupId>
-        <artifactId>lombok-maven-plugin</artifactId>
-        <version>1.18.20.0</version>
-        <configuration>
-          <sourceDirectory>src/main/java</sourceDirectory>
-          <outputDirectory>${delombok.output}</outputDirectory>
-          <addOutputDirectory>false</addOutputDirectory>
-        </configuration>
-        <dependencies>
-          <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <version>${lombok.version}</version>
-          </dependency>
-        </dependencies>
-        <executions>
-          <execution>
-            <goals>
-              <goal>delombok</goal>
-            </goals>
-            <phase>generate-sources</phase>
-          </execution>
-        </executions>
-      </plugin>
     </plugins>
   </build>
 
   <profiles>
+    <profile>
+      <!-- Error Prone runs inside javac and needs JDK 21 or later to run; the bytecode stays at
+           maven.compiler.release 17. CI builds on JDK 21 on Linux, so every pull request is checked;
+           builds on JDK 17 to 20 compile without it. -->
+      <id>error-prone</id>
+      <activation>
+        <jdk>[21,)</jdk>
+        <property>
+          <name>!quick</name>
+        </property>
+      </activation>
+      <build>
+        <pluginManagement>
+          <plugins>
+            <plugin>
+              <groupId>org.apache.maven.plugins</groupId>
+              <artifactId>maven-compiler-plugin</artifactId>
+              <configuration>
+                <compilerArgs combine.children="append">
+                  <arg>-XDcompilePolicy=simple</arg>
+                  <arg>--should-stop=ifError=FLOW</arg>
+                  <!-- Error Prone requires this on JDK 21; later JDKs ignore it. -->
+                  <arg>-XDaddTypeAnnotationsToSymbol=true</arg>
+                  <!-- The default checks warn, and warnings fail the build through failOnWarning.
+                       The -Xep options turn on checks that are off by default, as errors, so that
+                       rules of AGENTS.md and docs/code-quality.md need no review (issue #141):
+                       DefaultLocale, UnsafeLocaleUsage: output must not depend on the system locale
+                         (a wrong check result on a Turkish system, for example);
+                       MethodCanBeStatic, FieldCanBeStatic, NonFinalStaticField: no hidden instance
+                         coupling, no mutable static state;
+                       PrivateConstructorForUtilityClass: utility classes cannot be instantiated;
+                       BooleanParameter, InconsistentOverloads, UngroupedOverloads: readable call
+                         sites and APIs;
+                       DeduplicateConstants, InitializeInline, MultiVariableDeclaration,
+                         UnnecessaryFinal, UnnecessarilyFullyQualified, IdentifierName,
+                         WildcardImport: consistent Google-style code;
+                       CheckedExceptionNotThrown: no throws clauses that lie;
+                       VoidMissingNullable: together with NullAway.
+                       NullAway checks nullness in the @NullMarked packages, in JSpecify mode
+                         (issue #76). picocli sets the fields with its annotations before the command
+                         runs, so NullAway does not expect the constructor to set them. -->
+                  <arg>-Xplugin:ErrorProne -XepDisableWarningsInGeneratedCode -Xep:DefaultLocale:ERROR -Xep:UnsafeLocaleUsage:ERROR -Xep:MethodCanBeStatic:ERROR -Xep:FieldCanBeStatic:ERROR -Xep:NonFinalStaticField:ERROR -Xep:PrivateConstructorForUtilityClass:ERROR -Xep:BooleanParameter:ERROR -Xep:InconsistentOverloads:ERROR -Xep:UngroupedOverloads:ERROR -Xep:DeduplicateConstants:ERROR -Xep:InitializeInline:ERROR -Xep:MultiVariableDeclaration:ERROR -Xep:UnnecessaryFinal:ERROR -Xep:UnnecessarilyFullyQualified:ERROR -Xep:IdentifierName:ERROR -Xep:WildcardImport:ERROR -Xep:CheckedExceptionNotThrown:ERROR -Xep:VoidMissingNullable:ERROR -Xep:NullAway:ERROR -XepOpt:NullAway:OnlyNullMarked=true -XepOpt:NullAway:JSpecifyMode=true -XepOpt:NullAway:ExcludedFieldAnnotations=picocli.CommandLine.Option,picocli.CommandLine.Parameters,picocli.CommandLine.Spec</arg>
+                </compilerArgs>
+                <annotationProcessorPaths combine.children="append">
+                  <path>
+                    <groupId>com.google.errorprone</groupId>
+                    <artifactId>error_prone_core</artifactId>
+                    <version>${errorprone.version}</version>
+                  </path>
+                  <path>
+                    <groupId>com.uber.nullaway</groupId>
+                    <artifactId>nullaway</artifactId>
+                    <version>${nullaway.version}</version>
+                  </path>
+                </annotationProcessorPaths>
+              </configuration>
+            </plugin>
+          </plugins>
+        </pluginManagement>
+      </build>
+    </profile>
+    <profile>
+      <!-- The pinned google-java-format needs JDK 21; older JDKs build without formatting. -->
+      <id>spotless-unsupported-jdk</id>
+      <activation>
+        <jdk>[17,21)</jdk>
+      </activation>
+      <properties>
+        <spotless.apply.skip>true</spotless.apply.skip>
+        <spotless.check.skip>true</spotless.check.skip>
+      </properties>
+    </profile>
+    <profile>
+      <!-- -Dquick: compile and test without the static analysis, for quick local iterations; the
+           error-prone profile is off with it, too. CI never uses it. -->
+      <id>quick</id>
+      <activation>
+        <property>
+          <name>quick</name>
+        </property>
+      </activation>
+      <properties>
+        <spotbugs.skip>true</spotbugs.skip>
+        <pmd.skip>true</pmd.skip>
+        <cpd.skip>true</cpd.skip>
+        <japicmp.skip>true</japicmp.skip>
+      </properties>
+    </profile>
     <profile>
       <id>release</id>
       <build>
@@ -262,7 +744,7 @@
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>
-            <version>3.4.0</version>
+            <version>3.5.0</version>
             <executions>
               <execution>
                 <id>attach-sources</id>

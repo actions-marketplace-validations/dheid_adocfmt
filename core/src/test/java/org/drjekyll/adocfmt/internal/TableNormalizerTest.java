@@ -13,8 +13,13 @@ import org.drjekyll.adocfmt.TableBlankLines;
 import org.drjekyll.adocfmt.TableLayout;
 import org.drjekyll.adocfmt.UnsupportedLineEndingException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TableNormalizerTest {
+
+  private static final AsciidocFormatterConfig EXPANDED =
+      AsciidocFormatterConfig.builder().tableLayout(TableLayout.EXPANDED).build();
 
   @Test
   void alignsSimpleTable() {
@@ -34,19 +39,23 @@ class TableNormalizerTest {
   @Test
   void keepsComments() {
     String input =
-        "|===\n"
-            + "|Date| Version |  Author | Description\n"
-            + "// some comment\n"
-            + "|21.03.2025 | 1.0 | dheid |  Initial commit\n"
-            + "// another comment\n"
-            + "|===\n";
+        """
+        |===
+        |Date| Version |  Author | Description
+        // some comment
+        |21.03.2025 | 1.0 | dheid |  Initial commit
+        // another comment
+        |===
+        """;
     String expected =
-        "|===\n"
-            + "| Date       | Version | Author | Description   \n"
-            + "// some comment\n"
-            + "| 21.03.2025 | 1.0     | dheid  | Initial commit\n"
-            + "// another comment\n"
-            + "|===\n";
+        """
+        |===
+        | Date       | Version | Author | Description  \s
+        // some comment
+        | 21.03.2025 | 1.0     | dheid  | Initial commit
+        // another comment
+        |===
+        """;
     verify(input, expected);
   }
 
@@ -144,11 +153,11 @@ class TableNormalizerTest {
     verify(input, expected);
   }
 
-  private void verify(String input, String expected) {
+  private static void verify(String input, String expected) {
     verify(input, expected, AsciidocFormatterConfig.builder().build());
   }
 
-  private void verify(String input, String expected, AsciidocFormatterConfig config) {
+  private static void verify(String input, String expected, AsciidocFormatterConfig config) {
     String actual = apply(input, config);
     assertThat(actual).as("Formatted output mismatch").isEqualTo(expected);
 
@@ -164,13 +173,30 @@ class TableNormalizerTest {
     }
   }
 
-  private String apply(String input, AsciidocFormatterConfig config) {
+  private static String apply(String input, AsciidocFormatterConfig config) {
     List<String> lines = new ArrayList<>(List.of(input.split("\n", -1)));
     new TableNormalizer(lines, config).run();
     return String.join("\n", lines);
   }
 
-  private String normalizeHtml(String html) {
+  private static String normalizeHtml(String html) {
     return html.replaceAll("\\s+", " ").trim();
+  }
+
+  // Asciidoctor treats line and paragraph separators as ordinary characters of a line.
+  @ParameterizedTest
+  @ValueSource(ints = {0x2028, 0x2029, 0x0085})
+  void readsColumnsBeforeTitleWithLineSeparator(int codePoint) {
+    String head = "[cols=\"1,1\"]\n.Title" + Character.toString(codePoint) + "more\n|===\n";
+
+    assertThat(apply(head + "| A | B\n|===", EXPANDED)).isEqualTo(head + "| A\n| B\n|===");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0x2028, 0x2029, 0x0085})
+  void readsColumnsFromAttributeLineWithLineSeparator(int codePoint) {
+    String head = "[cols=\"1,1\",role=\"a" + Character.toString(codePoint) + "b\"]\n|===\n";
+
+    assertThat(apply(head + "| A | B\n|===", EXPANDED)).isEqualTo(head + "| A\n| B\n|===");
   }
 }
