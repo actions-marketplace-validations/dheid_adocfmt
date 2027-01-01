@@ -59,7 +59,7 @@
     <lombok.version>1.18.48</lombok.version>
     <icu4j.version>79.1</icu4j.version>
     <archunit.version>1.5.1</archunit.version>
-    <japicmp.version>1.0.0</japicmp.version>
+    <japicmp.version>1.1.0</japicmp.version>
     <japicmp.skip>false</japicmp.skip>
     <jspecify.version>1.0.1</jspecify.version>
     <asciidoctorj.version>3.1.0</asciidoctorj.version>
@@ -68,7 +68,7 @@
     <nullaway.version>0.14.4</nullaway.version>
     <spotbugs.version>4.10.5.0</spotbugs.version>
     <findsecbugs.version>1.14.0</findsecbugs.version>
-    <pmd.version>7.30.0</pmd.version>
+    <pmd.version>7.31.0</pmd.version>
     <!-- Spotless formats in place; CI passes -Dspotless.goal=check to fail on unformatted files. -->
     <spotless.goal>apply</spotless.goal>
     <!-- Coverage gate of every module, the same as the CI rule (min-coverage-overall in ci.yml), so
@@ -489,12 +489,12 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-enforcer-plugin</artifactId>
-        <version>3.7.0</version>
+        <version>3.8.0</version>
         <dependencies>
           <dependency>
             <groupId>org.codehaus.mojo</groupId>
             <artifactId>extra-enforcer-rules</artifactId>
-            <version>1.14.0</version>
+            <version>1.15.0</version>
           </dependency>
         </dependencies>
         <executions>
